@@ -33,9 +33,6 @@
     <ClInclude Include="Launcher.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="SecureDesktop.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="stdafx.cpp">
@@ -48,9 +45,6 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="Launcher.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
-    <ClCompile Include="SecureDesktop.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
   </ItemGroup>
@@ -75,7 +69,7 @@
     <Image Include="EXIT.ico">
       <Filter>资源文件</Filter>
     </Image>
-    <Image Include="SECURE.ico">
+    <Image Include="RESTART.ico">
       <Filter>资源文件</Filter>
     </Image>
   </ItemGroup>

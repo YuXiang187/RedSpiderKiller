@@ -128,20 +128,7 @@ namespace Launcher
 		return FirstExisting(candidates);
 	}
 
-	std::wstring FindGameViewer()
-	{
-		std::vector<std::wstring> candidates;
-
-		candidates.push_back(JoinEnvironment(L"ProgramW6432", L"Netease\\GameViewer\\GameViewer.exe"));
-		candidates.push_back(JoinEnvironment(L"ProgramFiles", L"Netease\\GameViewer\\GameViewer.exe"));
-		candidates.push_back(JoinEnvironment(L"ProgramFiles(x86)", L"Netease\\GameViewer\\GameViewer.exe"));
-		candidates.push_back(L"C:\\Program Files\\Netease\\GameViewer\\GameViewer.exe");
-		candidates.push_back(L"C:\\Program Files (x86)\\Netease\\GameViewer\\GameViewer.exe");
-
-		return FirstExisting(candidates);
-	}
-
-	bool Open(const std::wstring& path)
+	bool Open(const std::wstring& path, const std::wstring& arguments)
 	{
 		if (!FileExists(path))
 		{
@@ -151,7 +138,8 @@ namespace Launcher
 		// 工作目录给程序所在目录，个别程序会依赖它
 		auto directory = GetDirectory(path);
 		auto result = reinterpret_cast<INT_PTR>(::ShellExecute(nullptr, L"open", path.c_str(),
-			nullptr, directory.empty() ? nullptr : directory.c_str(), SW_SHOWNORMAL));
+			arguments.empty() ? nullptr : arguments.c_str(),
+			directory.empty() ? nullptr : directory.c_str(), SW_SHOWNORMAL));
 
 		return result > 32;
 	}

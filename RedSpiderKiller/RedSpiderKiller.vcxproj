@@ -152,7 +152,6 @@
     <ClInclude Include="Launcher.h" />
     <ClInclude Include="RedSpiderKiller.h" />
     <ClInclude Include="Resource.h" />
-    <ClInclude Include="SecureDesktop.h" />
     <ClInclude Include="stdafx.h" />
     <ClInclude Include="targetver.h" />
   </ItemGroup>
@@ -161,7 +160,6 @@
     <ClCompile Include="Killer.cpp" />
     <ClCompile Include="Launcher.cpp" />
     <ClCompile Include="RedSpiderKiller.cpp" />
-    <ClCompile Include="SecureDesktop.cpp" />
     <ClCompile Include="stdafx.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Create</PrecompiledHeader>
@@ -176,8 +174,8 @@
     <Image Include="EXIT.ico" />
     <Image Include="HIDE.ico" />
     <Image Include="KEY.ico" />
+    <Image Include="RESTART.ico" />
     <Image Include="RedSpiderKiller.ico" />
-    <Image Include="SECURE.ico" />
     <Image Include="SHOW.ico" />
     <Image Include="small.ico" />
   </ItemGroup>

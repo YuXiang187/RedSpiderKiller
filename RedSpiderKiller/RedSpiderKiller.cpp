@@ -4,9 +4,142 @@
 #include "Killer.h"
 #include "KbdBridge.h"
 #include "Launcher.h"
-#include "SecureDesktop.h"
+
+#include <shellapi.h>
 
 #define MAX_LOADSTRING 100
+
+// 命令行里是否带了指定开关（用 CommandLineToArgvW 解析，不依赖 lpCmdLine）
+bool HasSwitch(const wchar_t* name)
+{
+	int argc = 0;
+	LPWSTR* argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
+	if (argv == nullptr)
+	{
+		return false;
+	}
+
+	bool found = false;
+	for (int i = 1; i < argc && !found; ++i)
+	{
+		if (::lstrcmpiW(argv[i], name) == 0)
+		{
+			found = true;
+		}
+	}
+
+	::LocalFree(argv);
+
+	return found;
+}
+
+// 命令行里某个开关后面的整数，比如 --wait-pid 1234 里的 1234；没带返回 0
+DWORD SwitchValue(const wchar_t* name)
+{
+	int argc = 0;
+	LPWSTR* argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
+	if (argv == nullptr)
+	{
+		return 0;
+	}
+
+	DWORD value = 0;
+	for (int i = 1; i + 1 < argc; ++i)
+	{
+		if (::lstrcmpiW(argv[i], name) == 0)
+		{
+			value = static_cast<DWORD>(::wcstoul(argv[i + 1], nullptr, 10));
+			break;
+		}
+	}
+
+	::LocalFree(argv);
+
+	return value;
+}
+
+// 由「重启」按钮拉起来的新进程会带 --wait-pid <旧进程 PID>：
+// 先等旧进程彻底退出再初始化，免得两个实例同时装键盘钩子、同时抢广播窗口
+void WaitForPreviousInstance()
+{
+	auto pid = SwitchValue(L"--wait-pid");
+	if (pid == 0)
+	{
+		return;
+	}
+
+	HANDLE previous = ::OpenProcess(SYNCHRONIZE, FALSE, pid);
+	if (previous == nullptr)
+	{
+		return;
+	}
+
+	// 旧进程卡住也别一直等，10 秒后照常起来
+	::WaitForSingleObject(previous, 10000);
+	::CloseHandle(previous);
+}
+
+// 用同样的参数重新启动自己。返回 false 表示新进程没起来
+bool RestartSelf()
+{
+	wchar_t path[MAX_PATH] = {};
+	if (::GetModuleFileNameW(nullptr, path, MAX_PATH) == 0)
+	{
+		return false;
+	}
+
+	std::wstring commandLine = L"\"" + std::wstring(path) + L"\"";
+
+	// 重拼命令行时把上一轮留下的 --wait-pid 丢掉：SwitchValue 只认第一个匹配，
+	// 留着的话下次重启等的就是个早就退出的进程，等于没等
+	int argc = 0;
+	LPWSTR* argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
+	if (argv != nullptr)
+	{
+		for (int i = 1; i < argc; ++i)
+		{
+			if (::lstrcmpiW(argv[i], L"--wait-pid") == 0)
+			{
+				++i;
+				continue;
+			}
+
+			commandLine += L" ";
+			// 带空格的参数重新加上引号，CommandLineToArgvW 那头才能原样还原
+			if (::wcschr(argv[i], L' ') != nullptr)
+			{
+				commandLine += L"\"" + std::wstring(argv[i]) + L"\"";
+			}
+			else
+			{
+				commandLine += argv[i];
+			}
+		}
+
+		::LocalFree(argv);
+	}
+
+	commandLine += L" --wait-pid " + std::to_wstring(::GetCurrentProcessId());
+
+	std::vector<wchar_t> buffer(commandLine.begin(), commandLine.end());
+	buffer.push_back(L'\0');
+
+	STARTUPINFOW startupInfo = {};
+	startupInfo.cb = sizeof(startupInfo);
+	PROCESS_INFORMATION processInfo = {};
+
+	// 第一个参数单独给路径，命令行里带不带引号都不影响解析
+	if (!::CreateProcessW(path, buffer.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
+		&startupInfo, &processInfo))
+	{
+		return false;
+	}
+
+	::CloseHandle(processInfo.hThread);
+	::CloseHandle(processInfo.hProcess);
+
+	return true;
+}
 
 // 工具栏图标尺寸与间距
 const int ICON_SIZE = 32;
@@ -19,12 +152,17 @@ const DWORD REFRESH_INTERVAL = 300;
 enum class ToolAction
 {
 	OpenChrome,
-	OpenGameViewer,
 	KeyboardBridge,
-	SecureDesktop,
 	ToggleAgent,
+	Restart,
 	Exit,
 };
+
+// 启动 Chrome 时带的参数：
+//   关掉后台联网与组件自动更新，首页和首个标签页都指向必应
+const wchar_t* CHROME_ARGUMENTS =
+	L"--disable-background-networking --disable-component-update "
+	L"--homepage=\"https://cn.bing.com/\" \"https://cn.bing.com\"";
 
 struct ToolbarButton
 {
@@ -33,6 +171,8 @@ struct ToolbarButton
 	HICON icon;
 	// 外部程序的完整路径，仅 Open* 动作使用
 	std::wstring path;
+	// 启动参数，仅 Open* 动作使用，可以为空
+	std::wstring arguments;
 };
 
 // 只放真正可用的按钮：找不到的程序不占位置
@@ -70,24 +210,21 @@ void BuildToolbar(HINSTANCE hInstance)
 	auto chromePath = Launcher::FindChrome();
 	if (!chromePath.empty())
 	{
-		toolbarButtons.push_back({ ToolAction::OpenChrome, Launcher::LoadIcon32(chromePath), chromePath });
-	}
-
-	auto gameViewerPath = Launcher::FindGameViewer();
-	if (!gameViewerPath.empty())
-	{
-		toolbarButtons.push_back({ ToolAction::OpenGameViewer, Launcher::LoadIcon32(gameViewerPath), gameViewerPath });
+		toolbarButtons.push_back({ ToolAction::OpenChrome, Launcher::LoadIcon32(chromePath),
+			chromePath, CHROME_ARGUMENTS });
 	}
 
 	toolbarButtons.push_back({ ToolAction::KeyboardBridge,
-		LoadIcon(hInstance, MAKEINTRESOURCE(IDI_KEY)), std::wstring() });
+		LoadIcon(hInstance, MAKEINTRESOURCE(IDI_KEY)), std::wstring(), std::wstring() });
 
-	toolbarButtons.push_back({ ToolAction::SecureDesktop,
-		LoadIcon(hInstance, MAKEINTRESOURCE(IDI_SECURE)), std::wstring() });
+	toolbarButtons.push_back({ ToolAction::ToggleAgent, nullptr, std::wstring(), std::wstring() });
 
-	toolbarButtons.push_back({ ToolAction::ToggleAgent, nullptr, std::wstring() });
+	// 重启放在退出上面，两个都是结束类操作，挨着放好找
+	toolbarButtons.push_back({ ToolAction::Restart,
+		LoadIcon(hInstance, MAKEINTRESOURCE(IDI_RESTART)), std::wstring(), std::wstring() });
+
 	toolbarButtons.push_back({ ToolAction::Exit,
-		LoadIcon(hInstance, MAKEINTRESOURCE(IDI_EXIT)), std::wstring() });
+		LoadIcon(hInstance, MAKEINTRESOURCE(IDI_EXIT)), std::wstring(), std::wstring() });
 }
 
 std::shared_ptr<Killer> killer = nullptr;
@@ -113,19 +250,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 	_In_ LPWSTR    lpCmdLine,
 	_In_ int       nCmdShow)
 {
-	// 被自己以特殊身份复用时，不创建任何窗口，做完事情直接退出
-	if (SecureDesktop::HasSwitch(L"--send-sas"))
-	{
-		return SecureDesktop::RunSystemInstance();
-	}
-
-	if (SecureDesktop::HasSwitch(L"--secure-desktop"))
-	{
-		return SecureDesktop::RunElevatedInstance();
-	}
-
 	UNREFERENCED_PARAMETER(hPrevInstance);
 	UNREFERENCED_PARAMETER(lpCmdLine);
+
+	// 由「重启」按钮拉起来的进程：等旧实例退干净再往下走
+	WaitForPreviousInstance();
 
 	LoadStringW(hInstance, IDS_APP_TITLE, szTitle, MAX_LOADSTRING);
 	LoadStringW(hInstance, IDC_REDSPIDERKILLER, szWindowClass, MAX_LOADSTRING);
@@ -278,19 +407,19 @@ BOOL InitInstance(HINSTANCE hInstance, int nCmdShow)
 	// 键盘桥：先起线程备用，默认不装钩子（不做隐式全局读键）
 	KbdBridge::Start();
 
-	if (SecureDesktop::HasSwitch(L"--kbd-bridge"))
+	if (HasSwitch(L"--kbd-bridge"))
 	{
 		KbdBridge::SetEnabled(true);
 	}
 
 	// 只给自动化测试用：允许把注入的按键也当成物理键处理
-	if (SecureDesktop::HasSwitch(L"--kbd-allow-injected"))
+	if (HasSwitch(L"--kbd-allow-injected"))
 	{
 		KbdBridge::SetAllowInjected(true);
 	}
 
 	// 排查用：强制退回投消息模式（中文会失效），确认是不是注入那条路的问题
-	if (SecureDesktop::HasSwitch(L"--kbd-post"))
+	if (HasSwitch(L"--kbd-post"))
 	{
 		KbdBridge::SetForcePost(true);
 	}
@@ -448,9 +577,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 			switch (button.action)
 			{
 			case ToolAction::OpenChrome:
-			case ToolAction::OpenGameViewer:
 			{
-				if (!Launcher::Open(button.path))
+				if (!Launcher::Open(button.path, button.arguments))
 				{
 					auto failureText = L"启动失败：\r\n" + button.path;
 					MessageBox(hWnd, failureText.c_str(), L"打开失败", MB_OK);
@@ -462,16 +590,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 			{
 				KbdBridge::SetEnabled(!KbdBridge::IsEnabled());
 				InvalidateRect(hWnd, nullptr, TRUE);
-				break;
-			}
-
-			case ToolAction::SecureDesktop:
-			{
-				std::wstring error;
-				if (!SecureDesktop::Trigger(error))
-				{
-					MessageBox(hWnd, error.c_str(), L"安全桌面", MB_OK | MB_ICONWARNING);
-				}
 				break;
 			}
 
@@ -495,6 +613,27 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 					auto text = L"已识别到的学生端：" + (agents.empty() ? std::wstring(L"无") : agents) +
 						L"\r\n\r\n全屏广播开始后会自动窗口化，\r\n窗口化后此按钮用于隐藏及显示，\r\n因此现在无效。";
 					MessageBox(hWnd, text.c_str(), L"按钮不可用", MB_OK);
+				}
+				break;
+			}
+
+			case ToolAction::Restart:
+			{
+				auto mbresult = MessageBox(hWnd,
+					L"重启会先关闭本程序，然后按原来的方式重新打开。\r\n\r\n确定重启吗？",
+					L"重启", MB_YESNO | MB_ICONQUESTION);
+				if (mbresult == IDYES)
+				{
+					if (!RestartSelf())
+					{
+						MessageBox(hWnd, L"重启失败：无法启动新的进程。", L"错误",
+							MB_OK | MB_ICONERROR);
+						break;
+					}
+
+					// 和退出走同一条收尾路径：停计时器、卸键盘钩子、结束消息循环。
+					// 新进程带着 --wait-pid 起来，等这边退干净了才开始干活
+					SendMessage(hWnd, WM_DESTROY, 0, 0);
 				}
 				break;
 			}
