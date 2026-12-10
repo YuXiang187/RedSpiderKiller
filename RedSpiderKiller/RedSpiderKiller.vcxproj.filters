@@ -33,6 +33,12 @@
     <ClInclude Include="Launcher.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="JiyuKey.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="KbdBridge.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="stdafx.cpp">
@@ -47,11 +53,20 @@
     <ClCompile Include="Launcher.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="JiyuKey.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="KbdBridge.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="RedSpiderKiller.rc">
       <Filter>资源文件</Filter>
     </ResourceCompile>
+    <None Include="RedSpiderKiller.manifest">
+      <Filter>资源文件</Filter>
+    </None>
   </ItemGroup>
   <ItemGroup>
     <Image Include="small.ico">
@@ -69,7 +84,7 @@
     <Image Include="EXIT.ico">
       <Filter>资源文件</Filter>
     </Image>
-    <Image Include="RESTART.ico">
+    <Image Include="WINDOWIZE.ico">
       <Filter>资源文件</Filter>
     </Image>
   </ItemGroup>

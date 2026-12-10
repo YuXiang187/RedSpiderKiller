@@ -1,8 +1,14 @@
 # RedSpiderKiller
 
-机房小工具，不结束进程，不修改或替换文件，实现解除红蜘蛛的键盘锁定与窗口置顶，随意隐藏或显示红蜘蛛（在被全屏控制前开启，且中途不能关闭）。
+机房小工具，不结束进程，不修改或替换文件，实现解除学生端的键盘锁定与窗口置顶，随意隐藏或显示全屏广播（在被全屏控制前开启，且中途不能关闭）。
 
 工具栏支持打开 Google Chrome。
+
+## 快捷键
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `Ctrl+Alt+Home` | 隐藏 / 显示全屏广播，等同于工具栏的隐藏/显示按钮 |
 
 ## 编译（Release / x86）
 
@@ -29,15 +35,15 @@ mkdir build
 rc /nologo /fo build\RedSpiderKiller.res RedSpiderKiller.rc
 
 cl /nologo /c /O2 /MT /W3 /DNDEBUG /D_WINDOWS /DUNICODE /D_UNICODE /source-charset:utf-8 ^
-   /Fo:build\ KbdBridge.cpp Killer.cpp Launcher.cpp RedSpiderKiller.cpp stdafx.cpp
+   /Fo:build\ JiyuKey.cpp KbdBridge.cpp Killer.cpp Launcher.cpp RedSpiderKiller.cpp stdafx.cpp
 
 link /nologo /OUT:build\RedSpiderKiller.exe /SUBSYSTEM:WINDOWS /MACHINE:X86 ^
-   /OPT:REF /OPT:ICF /INCREMENTAL:NO ^
+   /MANIFEST:NO /OPT:REF /OPT:ICF /INCREMENTAL:NO ^
    build\*.obj build\RedSpiderKiller.res ^
    kernel32.lib user32.lib gdi32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib comdlg32.lib
 ```
 
-产物是 `build\RedSpiderKiller.exe` ，依赖只有系统 DLL（KERNEL32 / USER32 / GDI32 / ADVAPI32 / SHELL32 / COMDLG32）。
+产物是 `build\RedSpiderKiller.exe` ，依赖只有系统 DLL（KERNEL32 / USER32 / GDI32 / ADVAPI32 / SHELL32 / COMDLG32）。exe 里带一份要求管理员权限的清单，双击时系统会弹 UAC。
 
 ### 参数说明
 
@@ -47,11 +53,12 @@ link /nologo /OUT:build\RedSpiderKiller.exe /SUBSYSTEM:WINDOWS /MACHINE:X86 ^
 | `/MT` | CRT 静态链接，目标机不用装 VC++ 运行库。想要更小的产物可换 `/MD`（约 150 KB），但目标机必须有 VC++ 2015-2026 运行库 |
 | `/DNDEBUG` | Release 宏，去掉 `assert` |
 | `/D_WINDOWS` `/DUNICODE` `/D_UNICODE` | 与工程原设置一致：GUI 子系统、全宽字符 |
-| `/source-charset:utf-8` | **必须加**。`KbdBridge.cpp` 是不带 BOM 的 UTF-8，缺这个参数编译器会按 GBK 解析，报“字符串常量中有换行符”之类的假错误 |
+| `/source-charset:utf-8` | **必须加**。`KbdBridge.cpp` / `JiyuKey.cpp` 都是不带 BOM 的 UTF-8，缺这个参数编译器会按 GBK 解析，报“字符串常量中有换行符”之类的假错误 |
 | `/W3` | 与工程原设置一致的警告级别 |
 | 不加 `/Zi`、链接不加 `/DEBUG` | 不生成 PDB，exe 里没有调试符号 |
 | `/OPT:REF` `/OPT:ICF` | 丢掉没被引用的函数、合并等价函数，体积能砍掉近一半 |
 | `/INCREMENTAL:NO` | 关闭增量链接（没开 `/DEBUG` 时本来也不支持） |
+| `/MANIFEST:NO` | **必须加**。清单（`RedSpiderKiller.manifest`，要求管理员权限）已经由 `.rc` 以资源 24 嵌进了 `RedSpiderKiller.res`，再让链接器自己生成一份会撞车 |
 | `/MACHINE:X86` | 明确产出 32 位，配合上面的 x86 工具链 |
 
 ### 注意
@@ -66,3 +73,15 @@ link /nologo /OUT:build\RedSpiderKiller.exe /SUBSYSTEM:WINDOWS /MACHINE:X86 ^
   `v145` 换成自己装的版本（VS2022 是 `v143`，VS2019 是 `v142`）；SDK 版本可以看 `C:\Program Files (x86)\Windows Kits\10\Include\` 下的目录名。
 
 - MSBuild 这条路径**不会**带 `/source-charset:utf-8`，需要在工程属性 → C/C++ → 命令行里补上，或者把 `KbdBridge.cpp` 重新保存成带 BOM 的 UTF-8。
+
+## 命令行开关
+
+| 开关 | 说明 |
+| --- | --- |
+| `--kbd-bridge` | 启动时就打开键盘桥（默认关，避免隐式全局读键） |
+| `--kbd-jiyu` | 强制用极域那套（驱动解锁 + 只放行的直通钩子） |
+| `--kbd-relay` | 强制用红蜘蛛那套（抢链首 + 注入）。两个都带时以它为准 |
+| `--kbd-post` | 排查用：强制走投消息而不是注入（中文会失效） |
+| `--kbd-allow-injected` | 只给自动化测试用：把注入按键也当物理键处理 |
+
+不指定 `--kbd-jiyu` / `--kbd-relay` 时按识别到的学生端自动选择：识别到极域就用极域那套，否则用红蜘蛛那套。**两种都装了**的机器上才会需要手动指定。

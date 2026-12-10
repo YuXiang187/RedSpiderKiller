@@ -9,6 +9,13 @@ namespace
 	// 但每次重装都有一个极短的空窗，300ms 是实测下来的折中
 	const DWORD REINSTALL_INTERVAL = 300;
 
+	// 极域用手更狠：它的钩子在锁键盘时是反复自己装回去的，
+	// 参考实现（JiyuToolBox）是 50ms 一个「装-卸」循环。
+	// 这里同样用 50ms，但一直是「先装新的、再卸旧的」（见 InstallHook），
+	// 不在链上留空窗，也不用无消息循环的线程持钩子
+	// （低级钩子如果没人给它收消息，系统会等到超时才放行，键盘会一顿一顿的）
+	const DWORD JIYU_REINSTALL_INTERVAL = 50;
+
 	const UINT MSG_SET_ENABLED = WM_APP + 101;
 	const UINT MSG_TICK = WM_APP + 102;
 
@@ -19,6 +26,12 @@ namespace
 	std::atomic<bool> g_enabled{ false };
 	std::atomic<bool> g_allowInjected{ false };
 	std::atomic<bool> g_forcePost{ false };
+
+	// 当前的破锁策略，见 KbdBridge.h
+	std::atomic<int> g_strategy{ static_cast<int>(KbdBridge::Strategy::Relay) };
+
+	// 极域驱动最近一次解锁结果（JiyuKey::Status）
+	std::atomic<int> g_jiyuStatus{ static_cast<int>(JiyuKey::Status::NoDriver) };
 
 	// 设置环境变量 KBD_BRIDGE_DEBUG 后，把过程写进 %TEMP%\kbdbridge.log（纯 ASCII，方便看）
 	FILE* g_debugLog = nullptr;
@@ -41,28 +54,39 @@ namespace
 		fflush(g_debugLog);
 	}
 
-	// 重装间隔可被环境变量覆盖，方便排查
-	DWORD ReinstallInterval()
+	// 重装间隔可被环境变量覆盖，方便排查。环境变量只读一次，其余每次按策略现算
+	DWORD EnvironmentInterval()
 	{
-		static DWORD interval = 0;
-		if (interval != 0)
+		static DWORD interval = []() -> DWORD
 		{
-			return interval;
-		}
-
-		interval = REINSTALL_INTERVAL;
-
-		char text[16] = { 0 };
-		if (::GetEnvironmentVariableA("KBD_BRIDGE_INTERVAL", text, sizeof(text)) > 0)
-		{
-			int value = atoi(text);
-			if (value >= 100 && value <= 60000)
+			char text[16] = { 0 };
+			if (::GetEnvironmentVariableA("KBD_BRIDGE_INTERVAL", text, sizeof(text)) > 0)
 			{
-				interval = static_cast<DWORD>(value);
+				int value = atoi(text);
+				if (value >= 10 && value <= 60000)
+				{
+					return static_cast<DWORD>(value);
+				}
 			}
-		}
+
+			return 0;
+		}();
 
 		return interval;
+	}
+
+	// 重装间隔。策略可以中途切换（自动识别之后又被命令行覆盖），所以不能缓存成死值
+	DWORD ReinstallInterval()
+	{
+		auto override = EnvironmentInterval();
+		if (override != 0)
+		{
+			return override;
+		}
+
+		return (g_strategy.load() == static_cast<int>(KbdBridge::Strategy::Jiyu))
+			? JIYU_REINSTALL_INTERVAL
+			: REINSTALL_INTERVAL;
 	}
 
 	HHOOK g_hook = nullptr;
@@ -549,6 +573,14 @@ namespace
 
 	LRESULT CALLBACK HookProc(int code, WPARAM wparam, LPARAM lparam)
 	{
+		// 极域模式：这个钩子只负责占住钩子链首，按键一律原样放行。
+		// 驱动那层的锁已经解掉了，这里再吞键重放只会把输入法、按住重复、
+		// 组合键搞乱（而极域的锁本来也不在这层，吞了也没意义）
+		if (g_strategy.load() == static_cast<int>(KbdBridge::Strategy::Jiyu))
+		{
+			return ::CallNextHookEx(nullptr, code, wparam, lparam);
+		}
+
 		if (code == HC_ACTION && g_enabled)
 		{
 			const auto& info = *reinterpret_cast<KBDLLHOOKSTRUCT*>(lparam);
@@ -641,6 +673,19 @@ namespace
 		if (enabled)
 		{
 			g_enabled = true;
+
+			// 极域：先把驱动那层的锁解掉，再装钩子。
+			// 这两件事互不依赖：驱动打不开（没装极域 / 没管理员）时，
+			// 钩子照装，红蜘蛛那条路不受影响
+			if (g_strategy.load() == static_cast<int>(KbdBridge::Strategy::Jiyu))
+			{
+				auto status = JiyuKey::Unlock();
+				g_jiyuStatus = static_cast<int>(status);
+
+				DebugLog("jiyu unlock status=%d err=%lu",
+					static_cast<int>(status), JiyuKey::LastError());
+			}
+
 			InstallHook();
 		}
 		else
@@ -834,4 +879,33 @@ void KbdBridge::SetAllowInjected(bool allow)
 void KbdBridge::SetForcePost(bool force)
 {
 	g_forcePost = force;
+}
+
+void KbdBridge::SetStrategy(Strategy strategy)
+{
+	if (static_cast<Strategy>(g_strategy.load()) == strategy)
+	{
+		return;
+	}
+
+	g_strategy = static_cast<int>(strategy);
+
+	DebugLog("strategy=%d", static_cast<int>(strategy));
+
+	// 桥上已经开着的话，让新策略立刻生效：
+	// 极域策略下这一步才会去下发驱动指令，所以不能等下次开关
+	if (g_enabled.load() && g_threadId != 0)
+	{
+		::PostThreadMessageW(g_threadId, MSG_SET_ENABLED, 1, 0);
+	}
+}
+
+KbdBridge::Strategy KbdBridge::GetStrategy()
+{
+	return static_cast<Strategy>(g_strategy.load());
+}
+
+JiyuKey::Status KbdBridge::GetJiyuStatus()
+{
+	return static_cast<JiyuKey::Status>(g_jiyuStatus.load());
 }

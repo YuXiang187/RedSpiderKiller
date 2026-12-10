@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  RedSpiderKiller 的应用程序清单。
+
+  requestedExecutionLevel 必须是 requireAdministrator：
+  极域把键盘锁在键盘类过滤驱动里，解它的控制设备 \\.\TDKeybd 的默认 DACL
+  只给管理员，普通权限连 CreateFile 都打不开。既然核心功能离不开管理员，
+  就干脆让系统在启动时把权限给足，程序内部不再做「要不要提权重启」这种绕路。
+
+  这里刻意不声明 dpiAware：程序没有做 DPI 缩放适配（工具栏按 32 像素画图标），
+  声明 DPI 感知会让高 DPI 屏上图标变小、布局错位，交给系统位图拉伸反而稳。
+-->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="RedSpiderKiller" version="1.0.0.0" processorArchitecture="*" />
+  <description>RedSpiderKiller</description>
+
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 10 / 11 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+    </application>
+  </compatibility>
+</assembly>

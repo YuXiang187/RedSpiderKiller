@@ -574,7 +574,7 @@ bool Killer::LoadAgents()
 	// 学生端没启动时，按各产品的固定位置再找一遍，这样提前开着程序也能用
 
 	// 红蜘蛛
-	if (!HasAgent(L"红蜘蛛"))
+	if (!HasAgentRecorded(L"红蜘蛛"))
 	{
 		std::wstring value;
 		if (ReadRegistryString(REDSPIDER_REGISTER_SUB_PATH, REDSPIDER_REGISTER_VALUE_NAME, value))
@@ -586,7 +586,7 @@ bool Killer::LoadAgents()
 	}
 
 	// Veyon：服务 ImagePath 指向安装目录，里面的 veyon-worker.exe 就是会话内进程
-	if (!HasAgent(L"Veyon"))
+	if (!HasAgentRecorded(L"Veyon"))
 	{
 		std::wstring value;
 		if (ReadRegistryString(VEYON_SERVICE_SUB_PATH, VEYON_SERVICE_VALUE_NAME, value))
@@ -604,7 +604,7 @@ bool Killer::LoadAgents()
 	}
 
 	// 极域：安装目录带产品名和版本号，在 Mythware 下面按子目录找 StudentMain.exe
-	if (!HasAgent(L"极域"))
+	if (!HasAgentRecorded(L"极域"))
 	{
 		const wchar_t* bases[] = { L"ProgramFiles(x86)", L"ProgramFiles", L"ProgramW6432" };
 		for (auto base : bases)
@@ -654,6 +654,24 @@ void Killer::AddAgentIfExists(const std::wstring& name, const std::wstring& imag
 }
 
 bool Killer::HasAgent(const std::wstring& name) const
+{
+	return HasAgentRecorded(name);
+}
+
+HWND Killer::GetPrimaryAgentWindow() const
+{
+	for (auto window : m_agentWindows)
+	{
+		if (::IsWindow(window))
+		{
+			return window;
+		}
+	}
+
+	return nullptr;
+}
+
+bool Killer::HasAgentRecorded(const std::wstring& name) const
 {
 	for (const auto& agent : m_agents)
 	{

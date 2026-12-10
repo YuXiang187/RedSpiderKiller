@@ -93,6 +93,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
+      <GenerateManifest>false</GenerateManifest>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
   </ItemDefinitionGroup>
@@ -107,6 +108,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
+      <GenerateManifest>false</GenerateManifest>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
   </ItemDefinitionGroup>
@@ -123,6 +125,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
+      <GenerateManifest>false</GenerateManifest>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
@@ -141,12 +144,14 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
+      <GenerateManifest>false</GenerateManifest>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="JiyuKey.h" />
     <ClInclude Include="KbdBridge.h" />
     <ClInclude Include="Killer.h" />
     <ClInclude Include="Launcher.h" />
@@ -156,6 +161,7 @@
     <ClInclude Include="targetver.h" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="JiyuKey.cpp" />
     <ClCompile Include="KbdBridge.cpp" />
     <ClCompile Include="Killer.cpp" />
     <ClCompile Include="Launcher.cpp" />
@@ -171,13 +177,16 @@
     <ResourceCompile Include="RedSpiderKiller.rc" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="RedSpiderKiller.manifest" />
+  </ItemGroup>
+  <ItemGroup>
     <Image Include="EXIT.ico" />
     <Image Include="HIDE.ico" />
     <Image Include="KEY.ico" />
-    <Image Include="RESTART.ico" />
     <Image Include="RedSpiderKiller.ico" />
     <Image Include="SHOW.ico" />
     <Image Include="small.ico" />
+    <Image Include="WINDOWIZE.ico" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

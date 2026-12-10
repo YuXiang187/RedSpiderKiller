@@ -10,7 +10,7 @@
 #define IDI_SHOW                        132
 #define IDI_EXIT                        133
 #define IDI_KEY                         135
-#define IDI_RESTART                     136
+#define IDI_WINDOWIZE                   137
 #define IDC_STATIC                      -1
 
 // Next default values for new objects
@@ -18,7 +18,7 @@
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NO_MFC                     1
-#define _APS_NEXT_RESOURCE_VALUE        137
+#define _APS_NEXT_RESOURCE_VALUE        138
 #define _APS_NEXT_COMMAND_VALUE         32771
 #define _APS_NEXT_CONTROL_VALUE         1000
 #define _APS_NEXT_SYMED_VALUE           110

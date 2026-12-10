@@ -65,6 +65,18 @@ public:
 	// 已识别到的学生端名称，多个用「、」连接，未识别时为空
 	std::wstring GetAgentNames() const;
 
+	// 是否识别到某一款学生端（名字用 KNOWN_PROCESSES 里的显示名，比如 L"极域"）。
+	// 主程序用它决定键盘锁用哪套破法：极域锁在驱动里，红蜘蛛锁在用户态钩子里
+	bool HasAgent(const std::wstring& name) const;
+
+	// 主广播窗口：已捕获的窗口里第一个还活着的，没捕获到时返回 nullptr。
+	// 「全屏/窗口化」按钮要先拿到它才能操作
+	HWND GetPrimaryAgentWindow() const;
+
+	// 把捕获到的窗口还给系统（SetParent(nullptr)）并清空列表。
+	// 切窗口化时用：留在包含窗口里就还是子窗口，拖动照样残影
+	void ReleaseAgentWindows();
+
 private:
 	// 一款学生端
 	struct Agent
@@ -87,7 +99,7 @@ private:
 	// 文件存在时才记录
 	void AddAgentIfExists(const std::wstring& name, const std::wstring& imagePath);
 	// 是否已经识别到某一款
-	bool HasAgent(const std::wstring& name) const;
+	bool HasAgentRecorded(const std::wstring& name) const;
 	// 判断某个映像路径是否属于已识别的学生端
 	bool IsAgentImage(const std::wstring& imagePath) const;
 	// 记录一个符合条件的学生端窗口
@@ -98,8 +110,7 @@ private:
 	void AttachWindow(HWND window);
 	// 丢掉已经销毁的窗口
 	void PruneDeadAgentWindows();
-	// 把捕获到的窗口还给系统
-	void ReleaseAgentWindows();
+	// 把捕获到的窗口还给系统（实现见 public 声明处）
 
 private:
 	// 命中本机的学生端

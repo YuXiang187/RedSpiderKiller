@@ -33,114 +33,6 @@ bool HasSwitch(const wchar_t* name)
 	return found;
 }
 
-// 命令行里某个开关后面的整数，比如 --wait-pid 1234 里的 1234；没带返回 0
-DWORD SwitchValue(const wchar_t* name)
-{
-	int argc = 0;
-	LPWSTR* argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
-	if (argv == nullptr)
-	{
-		return 0;
-	}
-
-	DWORD value = 0;
-	for (int i = 1; i + 1 < argc; ++i)
-	{
-		if (::lstrcmpiW(argv[i], name) == 0)
-		{
-			value = static_cast<DWORD>(::wcstoul(argv[i + 1], nullptr, 10));
-			break;
-		}
-	}
-
-	::LocalFree(argv);
-
-	return value;
-}
-
-// 由「重启」按钮拉起来的新进程会带 --wait-pid <旧进程 PID>：
-// 先等旧进程彻底退出再初始化，免得两个实例同时装键盘钩子、同时抢广播窗口
-void WaitForPreviousInstance()
-{
-	auto pid = SwitchValue(L"--wait-pid");
-	if (pid == 0)
-	{
-		return;
-	}
-
-	HANDLE previous = ::OpenProcess(SYNCHRONIZE, FALSE, pid);
-	if (previous == nullptr)
-	{
-		return;
-	}
-
-	// 旧进程卡住也别一直等，10 秒后照常起来
-	::WaitForSingleObject(previous, 10000);
-	::CloseHandle(previous);
-}
-
-// 用同样的参数重新启动自己。返回 false 表示新进程没起来
-bool RestartSelf()
-{
-	wchar_t path[MAX_PATH] = {};
-	if (::GetModuleFileNameW(nullptr, path, MAX_PATH) == 0)
-	{
-		return false;
-	}
-
-	std::wstring commandLine = L"\"" + std::wstring(path) + L"\"";
-
-	// 重拼命令行时把上一轮留下的 --wait-pid 丢掉：SwitchValue 只认第一个匹配，
-	// 留着的话下次重启等的就是个早就退出的进程，等于没等
-	int argc = 0;
-	LPWSTR* argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
-	if (argv != nullptr)
-	{
-		for (int i = 1; i < argc; ++i)
-		{
-			if (::lstrcmpiW(argv[i], L"--wait-pid") == 0)
-			{
-				++i;
-				continue;
-			}
-
-			commandLine += L" ";
-			// 带空格的参数重新加上引号，CommandLineToArgvW 那头才能原样还原
-			if (::wcschr(argv[i], L' ') != nullptr)
-			{
-				commandLine += L"\"" + std::wstring(argv[i]) + L"\"";
-			}
-			else
-			{
-				commandLine += argv[i];
-			}
-		}
-
-		::LocalFree(argv);
-	}
-
-	commandLine += L" --wait-pid " + std::to_wstring(::GetCurrentProcessId());
-
-	std::vector<wchar_t> buffer(commandLine.begin(), commandLine.end());
-	buffer.push_back(L'\0');
-
-	STARTUPINFOW startupInfo = {};
-	startupInfo.cb = sizeof(startupInfo);
-	PROCESS_INFORMATION processInfo = {};
-
-	// 第一个参数单独给路径，命令行里带不带引号都不影响解析
-	if (!::CreateProcessW(path, buffer.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
-		&startupInfo, &processInfo))
-	{
-		return false;
-	}
-
-	::CloseHandle(processInfo.hThread);
-	::CloseHandle(processInfo.hProcess);
-
-	return true;
-}
-
 // 工具栏图标尺寸与间距
 const int ICON_SIZE = 32;
 const int ICON_GAP = 10;
@@ -148,13 +40,22 @@ const int ICON_GAP = 10;
 // 捕获到广播窗口之后，复查学生端窗口状态的间隔（毫秒）
 const DWORD REFRESH_INTERVAL = 300;
 
+// 隐藏/显示 的快捷键：Ctrl+Alt+Home
+//
+// 用 RegisterHotKey 注册系统热键，而不是自己再装一个 WH_KEYBOARD_LL 去抢键：
+// 键盘桥会按 300ms（极域模式 50ms）的节奏反复重装低级钩子，热键要是也挂在钩子链上，
+// 会被自己的重装节奏打断。RegisterHotKey 走的是系统热键队列，完全不受钩子影响
+const int HOTKEY_TOGGLE_AGENT = 1;
+const UINT HOTKEY_MODIFIERS = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+const UINT HOTKEY_KEY = VK_HOME;
+
 // 工具栏按钮的动作
 enum class ToolAction
 {
 	OpenChrome,
 	KeyboardBridge,
+	Windowize,
 	ToggleAgent,
-	Restart,
 	Exit,
 };
 
@@ -217,17 +118,29 @@ void BuildToolbar(HINSTANCE hInstance)
 	toolbarButtons.push_back({ ToolAction::KeyboardBridge,
 		LoadIcon(hInstance, MAKEINTRESOURCE(IDI_KEY)), std::wstring(), std::wstring() });
 
-	toolbarButtons.push_back({ ToolAction::ToggleAgent, nullptr, std::wstring(), std::wstring() });
+	toolbarButtons.push_back({ ToolAction::Windowize,
+		LoadIcon(hInstance, MAKEINTRESOURCE(IDI_WINDOWIZE)), std::wstring(), std::wstring() });
 
-	// 重启放在退出上面，两个都是结束类操作，挨着放好找
-	toolbarButtons.push_back({ ToolAction::Restart,
-		LoadIcon(hInstance, MAKEINTRESOURCE(IDI_RESTART)), std::wstring(), std::wstring() });
+	toolbarButtons.push_back({ ToolAction::ToggleAgent, nullptr, std::wstring(), std::wstring() });
 
 	toolbarButtons.push_back({ ToolAction::Exit,
 		LoadIcon(hInstance, MAKEINTRESOURCE(IDI_EXIT)), std::wstring(), std::wstring() });
 }
 
 std::shared_ptr<Killer> killer = nullptr;
+
+// 是否已经捕获到学生端的全屏广播窗口。
+// 原来只是 WndProc 里的一个 static，挪到文件作用域是为了让快捷键那边也能读
+bool g_agentWindowCaptured = false;
+
+// 广播窗口是否被我们切成了「窗口化」状态（带边框的普通窗口，不受包含窗口管理）
+bool g_agentWindowWindowized = false;
+// 当前被窗口化的那个窗口，以及它的原始样式和位置（兜底方案还原时要用）
+HWND g_windowizedAgent = nullptr;
+LONG g_windowizedStyle = 0;
+RECT g_windowizedRect = { 0, 0, 0, 0 };
+// 这次窗口化是「改样式」改出来的（学生端没有原生开关时），还原得走同一条路
+bool g_windowizedByStyle = false;
 
 HINSTANCE hInst;
 WCHAR szTitle[MAX_LOADSTRING];
@@ -252,9 +165,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 {
 	UNREFERENCED_PARAMETER(hPrevInstance);
 	UNREFERENCED_PARAMETER(lpCmdLine);
-
-	// 由「重启」按钮拉起来的进程：等旧实例退干净再往下走
-	WaitForPreviousInstance();
 
 	LoadStringW(hInstance, IDS_APP_TITLE, szTitle, MAX_LOADSTRING);
 	LoadStringW(hInstance, IDC_REDSPIDERKILLER, szWindowClass, MAX_LOADSTRING);
@@ -407,6 +317,27 @@ BOOL InitInstance(HINSTANCE hInstance, int nCmdShow)
 	// 键盘桥：先起线程备用，默认不装钩子（不做隐式全局读键）
 	KbdBridge::Start();
 
+	// 键盘锁锁在哪，跟学生端绑死：
+	//   极域    锁在键盘过滤驱动 TDKeybd 里 → 必须从驱动那层解，钩子只能让路
+	//   红蜘蛛  锁在自己进程的用户态钩子里 → 抢链首 + 注入
+	// 默认按识别结果自动选，命令行可以强制覆盖（两台都装了的机器上会遇到）
+	auto strategy = killer->HasAgent(L"极域")
+		? KbdBridge::Strategy::Jiyu
+		: KbdBridge::Strategy::Relay;
+
+	if (HasSwitch(L"--kbd-jiyu"))
+	{
+		strategy = KbdBridge::Strategy::Jiyu;
+	}
+
+	// 放在后面，两个都带时以 --kbd-relay 为准
+	if (HasSwitch(L"--kbd-relay"))
+	{
+		strategy = KbdBridge::Strategy::Relay;
+	}
+
+	KbdBridge::SetStrategy(strategy);
+
 	if (HasSwitch(L"--kbd-bridge"))
 	{
 		KbdBridge::SetEnabled(true);
@@ -430,6 +361,217 @@ BOOL InitInstance(HINSTANCE hInstance, int nCmdShow)
 	return TRUE;
 }
 
+// 工具栏的「隐藏/显示」按钮和快捷键 Ctrl+Alt+Home 共用这一份逻辑，
+// 两条路必须完全等价，所以只写一次
+void ToggleAgentVisibility(HWND hWnd)
+{
+	// 广播已经被切成独立窗口：直接藏 / 显示那个窗口本身，
+	// 这样「隐藏/显示」和 Ctrl+Alt+Home 在两种状态下都还能用
+	if (g_agentWindowWindowized)
+	{
+		if (g_windowizedAgent != nullptr && ::IsWindow(g_windowizedAgent))
+		{
+			auto visible = (::GetWindowLong(g_windowizedAgent, GWL_STYLE) & WS_VISIBLE) != 0;
+			::ShowWindow(g_windowizedAgent, visible ? SW_HIDE : SW_SHOW);
+			InvalidateRect(hWnd, nullptr, TRUE);
+		}
+
+		return;
+	}
+
+	if (!g_agentWindowCaptured)
+	{
+		auto agents = killer->GetAgentNames();
+		auto text = L"已识别到的学生端：" + (agents.empty() ? std::wstring(L"无") : agents) +
+			L"\r\n\r\n全屏广播开始后会自动窗口化，\r\n窗口化后此按钮用于隐藏及显示，\r\n因此现在无效"
+			L"（快捷键 Ctrl+Alt+Home 同样无效）。";
+		MessageBox(hWnd, text.c_str(), L"按钮不可用", MB_OK);
+		return;
+	}
+
+	if (killer->IsHide())
+	{
+		killer->Show();
+	}
+	else
+	{
+		killer->Hide();
+	}
+
+	InvalidateRect(hWnd, nullptr, TRUE);
+}
+
+// ---------------------------------------------------------------------------
+// 全屏 / 窗口化 切换
+//
+// 为什么需要这个按钮：我们把学生端的全屏广播窗口 SetParent 进了自己的包含窗口，
+// 它就成了「子窗口」。子窗口没有自己的 DWM 表面，被拖动时系统来不及重画整块，
+// 屏幕上就留下一条条残影（截图里那种拉丝）。只有把它变回带边框的顶层窗口，
+// 它才重新拥有自己的绘制表面，拖动才是干净的。
+//
+// 极域自己就带这个开关：广播窗口里有个 ID 1004 的隐藏按钮，
+// 发一条 WM_COMMAND + BM_CLICK 等于替用户点它一下（JiyuToolBox 用的就是这招）。
+// 这样做的好处是学生端自己会把画布尺寸一起改对，画面不会被拉伸。
+// 其它学生端没有这个按钮，退回「改窗口样式 + 改尺寸」的兜底方案。
+// ---------------------------------------------------------------------------
+
+// 让学生端自己的开关去切。返回 true 表示样式真的变了，说明它接受了这条命令
+bool ToggleAgentWindowNative(HWND agent)
+{
+	auto before = ::GetWindowLong(agent, GWL_STYLE) & (WS_CAPTION | WS_THICKFRAME);
+
+	// 命令格式照抄 JiyuToolBox：(BM_CLICK << 16) | 控件 ID
+	::PostMessageW(agent, WM_COMMAND, (BM_CLICK << 16) | 1004, 0);
+
+	// 它是异步处理的，等一小会儿再看样式有没有变。等不到就当它没有这个开关
+	for (int attempt = 0; attempt < 8; ++attempt)
+	{
+		::Sleep(60);
+
+		if (!::IsWindow(agent))
+		{
+			return false;
+		}
+
+		auto now = ::GetWindowLong(agent, GWL_STYLE) & (WS_CAPTION | WS_THICKFRAME);
+		if (now != before)
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+// 兜底方案：把弹出式全屏窗口改造为普通可拖动窗口
+void WindowizeAgentByStyle(HWND agent)
+{
+	::GetWindowRect(agent, &g_windowizedRect);
+	g_windowizedStyle = ::GetWindowLong(agent, GWL_STYLE);
+
+	auto style = g_windowizedStyle;
+	style &= ~static_cast<LONG>(WS_POPUP);
+	style |= WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+
+	::SetWindowLong(agent, GWL_STYLE, style);
+
+	// 占屏幕七成，按原来的宽高比缩放，居中
+	auto sourceWidth = g_windowizedRect.right - g_windowizedRect.left;
+	auto sourceHeight = g_windowizedRect.bottom - g_windowizedRect.top;
+	if (sourceWidth <= 0 || sourceHeight <= 0)
+	{
+		sourceWidth = screenWidth;
+		sourceHeight = screenHeight;
+	}
+
+	auto width = screenWidth * 7 / 10;
+	auto height = width * sourceHeight / sourceWidth;
+
+	if (height > screenHeight * 7 / 10)
+	{
+		height = screenHeight * 7 / 10;
+		width = height * sourceWidth / sourceHeight;
+	}
+
+	auto x = (screenWidth - width) / 2;
+	auto y = (screenHeight - height) / 2;
+
+	::SetWindowPos(agent, HWND_TOP, x, y, width, height, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+
+	// 强制整块重画：尺寸变了但学生端不一定知道，留旧内容在屏上就是残影
+	::RedrawWindow(agent, nullptr, nullptr,
+		RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+}
+
+// 还原兜底方案改过的样式和尺寸
+void RestoreAgentByStyle(HWND agent)
+{
+	::SetWindowLong(agent, GWL_STYLE, g_windowizedStyle);
+
+	::SetWindowPos(agent, HWND_TOP,
+		g_windowizedRect.left, g_windowizedRect.top,
+		g_windowizedRect.right - g_windowizedRect.left,
+		g_windowizedRect.bottom - g_windowizedRect.top,
+		SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+
+	::RedrawWindow(agent, nullptr, nullptr,
+		RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+}
+
+// 最后一道兜底：不管原来什么样式，强行改回无边全屏
+void ForceFullscreenByStyle(HWND agent)
+{
+	auto style = ::GetWindowLong(agent, GWL_STYLE);
+	style &= ~static_cast<LONG>(WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
+	style |= WS_POPUP;
+
+	::SetWindowLong(agent, GWL_STYLE, style);
+	::SetWindowPos(agent, HWND_TOP, 0, 0, screenWidth, screenHeight, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+
+	::RedrawWindow(agent, nullptr, nullptr,
+		RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+}
+
+void ToggleBroadcastWindowize(HWND hWnd)
+{
+	if (!g_agentWindowWindowized)
+	{
+		auto agent = killer->GetPrimaryAgentWindow();
+		if (agent == nullptr || !::IsWindow(agent))
+		{
+			MessageBox(hWnd,
+				L"还没有捕获到全屏广播窗口。\r\n\r\n"
+				L"学生端开始广播之后，这个按钮才能把广播切成可以拖着走的窗口。",
+				L"按钮不可用", MB_OK);
+			return;
+		}
+
+		// 先从包含窗口里摘出来，再把包含窗口收起来：
+		// 留着 SetParent 的话它还是子窗口，拖动照样残影，
+		// 而且包含窗口会留下一整屏黑色盖住桌面
+		killer->ReleaseAgentWindows();
+		killer->Hide();
+
+		g_windowizedAgent = agent;
+
+		g_windowizedByStyle = !ToggleAgentWindowNative(agent);
+		if (g_windowizedByStyle)
+		{
+			WindowizeAgentByStyle(agent);
+		}
+
+		g_agentWindowWindowized = true;
+
+		// 交给窗口化状态自己管，别再让计时器把它塞回包含窗口
+		g_agentWindowCaptured = false;
+		return;
+	}
+
+	// 切回全屏
+	auto agent = g_windowizedAgent;
+
+	g_agentWindowWindowized = false;
+	g_windowizedAgent = nullptr;
+
+	if (agent != nullptr && ::IsWindow(agent))
+	{
+		if (g_windowizedByStyle)
+		{
+			RestoreAgentByStyle(agent);
+		}
+		else if (!ToggleAgentWindowNative(agent))
+		{
+			// 原生开关忽然不灵了（学生端换了窗口），强行改回无边全屏
+			ForceFullscreenByStyle(agent);
+		}
+	}
+
+	g_windowizedByStyle = false;
+	g_agentWindowCaptured = false;
+
+	// 下一次计时器轮询会把窗口重新捕获进包含窗口（AcquireAgentWindow + Window + Show）
+}
+
 LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
 	// 图标
@@ -439,8 +581,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 	static int posX = screenWidth - ToolbarWidth();
 	// 鼠标是否进入了窗口（不保证没有出去）
 	static bool isMouseEntered = true;
-	// 是否已经捕获到学生端的全屏广播窗口
-	static bool agentWindowCaptured = false;
 	// 查找广播窗口的轮询计时
 	static DWORD lastProbe = 0;
 	// 复查计时，已经捕获之后每隔一段时间再看一眼
@@ -461,6 +601,25 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 	{
 		// 所有计时都用一个计时器
 		SetTimer(hWnd, 0, 1, nullptr);
+
+		// Ctrl+Alt+Home：跟工具栏的隐藏/显示按钮完全等价（见 ToggleAgentVisibility）
+		if (!RegisterHotKey(hWnd, HOTKEY_TOGGLE_AGENT, HOTKEY_MODIFIERS, HOTKEY_KEY))
+		{
+			// 被别的程序占了也不影响按钮，说清楚就行，别让用户按了没反应还以为坏了
+			MessageBox(hWnd,
+				L"快捷键 Ctrl+Alt+Home 注册失败，可能已被其他程序占用。\r\n\r\n"
+				L"工具栏的隐藏/显示按钮不受影响，可以直接点击使用。",
+				L"快捷键不可用", MB_OK | MB_ICONWARNING);
+		}
+		break;
+	}
+
+	case WM_HOTKEY:
+	{
+		if (static_cast<int>(wParam) == HOTKEY_TOGGLE_AGENT)
+		{
+			ToggleAgentVisibility(hWnd);
+		}
 		break;
 	}
 
@@ -475,8 +634,23 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 	{
 		auto now = ::GetTickCount();
 
+		// 广播被切成独立窗口期间，不再自动捕获：
+		// 它现在归用户自己摆弄，再塞回包含窗口就又变回子窗口，拖动照样残影
+		if (g_agentWindowWindowized)
+		{
+			// 广播结束（窗口没了）就退出窗口化状态，让正常的捕获逻辑接手
+			if (g_windowizedAgent == nullptr || !::IsWindow(g_windowizedAgent))
+			{
+				g_agentWindowWindowized = false;
+				g_windowizedAgent = nullptr;
+				g_windowizedByStyle = false;
+				g_agentWindowCaptured = false;
+				lastProbe = 0;
+			}
+		}
+
 		// 查找并捕获学生端的全屏广播窗口（学生端未广播时抓不到）
-		if (!agentWindowCaptured)
+		if (!g_agentWindowWindowized && !g_agentWindowCaptured)
 		{
 			// 按 REFRESH_INTERVAL 轮询，不要跟着 1ms 计时器跑：
 			// 每秒几十次 EnumWindows + OpenProcess 只会让窗口管理器空转
@@ -488,11 +662,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 				{
 					killer->Window();
 					killer->Show();
-					agentWindowCaptured = true;
+					g_agentWindowCaptured = true;
 				}
 			}
 		}
-		else
+		else if (!g_agentWindowWindowized)
 		{
 			// 学生端可能重建窗口，或者把窗口从包含窗口里抢回桌面，隔一会儿复查一次。
 			// 计时用 GetTickCount 而不是计时器次数：WM_TIMER 的实际精度只有十几毫秒
@@ -504,7 +678,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 				{
 					// 捕获到的窗口一个都不剩（学生端重启）
 					killer->CloseAgentWindow();
-					agentWindowCaptured = false;
+					g_agentWindowCaptured = false;
 					lastRefresh = 0;
 					lastProbe = 0;
 					hiddenTicks = 0;
@@ -517,7 +691,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 					if (++hiddenTicks >= 3)
 					{
 						killer->CloseAgentWindow();
-						agentWindowCaptured = false;
+						g_agentWindowCaptured = false;
 						lastRefresh = 0;
 						lastProbe = 0;
 						hiddenTicks = 0;
@@ -588,59 +762,56 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 
 			case ToolAction::KeyboardBridge:
 			{
-				KbdBridge::SetEnabled(!KbdBridge::IsEnabled());
+				if (KbdBridge::IsEnabled())
+				{
+					KbdBridge::SetEnabled(false);
+					InvalidateRect(hWnd, nullptr, TRUE);
+					break;
+				}
+
+				// 驱动指令在这里同步发一次，好在界面上当场给出结果；
+				// 桥的工作线程随后还会再发一次，这个指令是幂等的（同一个 TRUE 置同一个标志），
+				// 重发没有副作用
+				auto isJiyu = (KbdBridge::GetStrategy() == KbdBridge::Strategy::Jiyu);
+
+				auto driverStatus = JiyuKey::Status::NoDriver;
+				if (isJiyu)
+				{
+					driverStatus = JiyuKey::Unlock();
+				}
+
+				KbdBridge::SetEnabled(true);
+
+				// 驱动这层没解开时要说清楚：钩子已经开了，但它管不到驱动，
+				// 否则用户会对着"图标亮了键盘还是不能打字"发懵
+				if (isJiyu && driverStatus != JiyuKey::Status::Unlocked)
+				{
+					auto text = std::wstring(JiyuKey::Describe(driverStatus)) +
+						L"\r\n\r\n键盘钩子已开启，但它管不到驱动这一层，键盘可能仍然被锁。";
+					MessageBox(hWnd, text.c_str(), L"未能解除极域键盘锁", MB_OK | MB_ICONWARNING);
+				}
+
+				InvalidateRect(hWnd, nullptr, TRUE);
+				break;
+			}
+
+			case ToolAction::Windowize:
+			{
+				ToggleBroadcastWindowize(hWnd);
 				InvalidateRect(hWnd, nullptr, TRUE);
 				break;
 			}
 
 			case ToolAction::ToggleAgent:
 			{
-				if (agentWindowCaptured)
-				{
-					if (killer->IsHide())
-					{
-						killer->Show();
-					}
-					else
-					{
-						killer->Hide();
-					}
-					InvalidateRect(hWnd, nullptr, TRUE);
-				}
-				else
-				{
-					auto agents = killer->GetAgentNames();
-					auto text = L"已识别到的学生端：" + (agents.empty() ? std::wstring(L"无") : agents) +
-						L"\r\n\r\n全屏广播开始后会自动窗口化，\r\n窗口化后此按钮用于隐藏及显示，\r\n因此现在无效。";
-					MessageBox(hWnd, text.c_str(), L"按钮不可用", MB_OK);
-				}
-				break;
-			}
-
-			case ToolAction::Restart:
-			{
-				auto mbresult = MessageBox(hWnd,
-					L"重启会先关闭本程序，然后按原来的方式重新打开。\r\n\r\n确定重启吗？",
-					L"重启", MB_YESNO | MB_ICONQUESTION);
-				if (mbresult == IDYES)
-				{
-					if (!RestartSelf())
-					{
-						MessageBox(hWnd, L"重启失败：无法启动新的进程。", L"错误",
-							MB_OK | MB_ICONERROR);
-						break;
-					}
-
-					// 和退出走同一条收尾路径：停计时器、卸键盘钩子、结束消息循环。
-					// 新进程带着 --wait-pid 起来，等这边退干净了才开始干活
-					SendMessage(hWnd, WM_DESTROY, 0, 0);
-				}
+				ToggleAgentVisibility(hWnd);
 				break;
 			}
 
 			case ToolAction::Exit:
 			{
-				auto mbresult = MessageBox(hWnd, L"关闭后红蜘蛛会恢复到原始状态，确定关闭吗？", L"警告", MB_YESNO);
+				auto mbresult = MessageBox(hWnd, L"关闭后学生端会恢复到原始状态，确定关闭吗？\r\n\r\n"
+					L"（极域的键盘驱动解锁是单向的，要恢复得重启极域服务或重载驱动）", L"警告", MB_YESNO);
 				if (mbresult == IDYES)
 				{
 					SendMessage(hWnd, WM_DESTROY, 0, 0);
@@ -696,6 +867,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 	case WM_DESTROY:
 	{
 		KillTimer(hWnd, 0);
+		UnregisterHotKey(hWnd, HOTKEY_TOGGLE_AGENT);
 		KbdBridge::Stop();
 		PostQuitMessage(0);
 		break;
