@@ -133,6 +133,36 @@ std::shared_ptr<Killer> killer = nullptr;
 // 原来只是 WndProc 里的一个 static，挪到文件作用域是为了让快捷键那边也能读
 bool g_agentWindowCaptured = false;
 
+// 命令行强制指定过键盘策略（--kbd-jiyu / --kbd-relay）后，自动选择不再覆盖
+bool g_strategyForced = false;
+
+// 按当前捕获到的主广播窗口所属学生端同步键盘策略：
+//   极域              → 驱动解锁 + 直通钩子
+//   红蜘蛛 / Veyon 等 → 抢钩子链首 + 注入
+// 还没捕获到广播窗口时保持当前策略（启动默认 Relay），避免广播开始前乱切
+void SyncStrategyWithCapturedAgent()
+{
+	if (g_strategyForced || killer == nullptr)
+	{
+		return;
+	}
+
+	auto agentName = killer->GetPrimaryAgentName();
+	if (agentName.empty())
+	{
+		return;
+	}
+
+	auto strategy = (agentName == L"极域")
+		? KbdBridge::Strategy::Jiyu
+		: KbdBridge::Strategy::Relay;
+
+	if (KbdBridge::GetStrategy() != strategy)
+	{
+		KbdBridge::SetStrategy(strategy);
+	}
+}
+
 // 广播窗口是否被我们切成了「窗口化」状态（带边框的普通窗口，不受包含窗口管理）
 bool g_agentWindowWindowized = false;
 // 当前被窗口化的那个窗口，以及它的原始样式和位置（兜底方案还原时要用）
@@ -165,6 +195,23 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 {
 	UNREFERENCED_PARAMETER(hPrevInstance);
 	UNREFERENCED_PARAMETER(lpCmdLine);
+
+	// 单实例：同一登录会话里只允许运行一个本程序。
+	// 用 Local\ 命名互斥体按会话隔离：不同用户各自登录的桌面互不影响；
+	// 同一会话重复启动会直接退出，避免多个工具栏和多套键盘钩子互相抢链首
+	HANDLE singleInstanceMutex = ::CreateMutexW(nullptr, FALSE, L"Local\\RedSpiderKiller.SingleInstance");
+	if (singleInstanceMutex == nullptr)
+	{
+		return FALSE;
+	}
+
+	if (::GetLastError() == ERROR_ALREADY_EXISTS)
+	{
+		::CloseHandle(singleInstanceMutex);
+		::MessageBoxW(nullptr, L"RedSpiderKiller 已经在运行。", L"RedSpiderKiller",
+			MB_OK | MB_ICONINFORMATION);
+		return FALSE;
+	}
 
 	LoadStringW(hInstance, IDS_APP_TITLE, szTitle, MAX_LOADSTRING);
 	LoadStringW(hInstance, IDC_REDSPIDERKILLER, szWindowClass, MAX_LOADSTRING);
@@ -320,20 +367,23 @@ BOOL InitInstance(HINSTANCE hInstance, int nCmdShow)
 	// 键盘锁锁在哪，跟学生端绑死：
 	//   极域    锁在键盘过滤驱动 TDKeybd 里 → 必须从驱动那层解，钩子只能让路
 	//   红蜘蛛  锁在自己进程的用户态钩子里 → 抢链首 + 注入
-	// 默认按识别结果自动选，命令行可以强制覆盖（两台都装了的机器上会遇到）
-	auto strategy = killer->HasAgent(L"极域")
-		? KbdBridge::Strategy::Jiyu
-		: KbdBridge::Strategy::Relay;
+	// 默认启动时先用 Relay（广播还没开始时不知道会锁哪层），等全屏广播窗口被捕获后
+	// 由 SyncStrategyWithCapturedAgent 按窗口所属学生端自动切换。
+	// 命令行可以强制指定并锁死策略，不再自动切换
+	auto strategy = KbdBridge::Strategy::Relay;
+	g_strategyForced = false;
 
 	if (HasSwitch(L"--kbd-jiyu"))
 	{
 		strategy = KbdBridge::Strategy::Jiyu;
+		g_strategyForced = true;
 	}
 
 	// 放在后面，两个都带时以 --kbd-relay 为准
 	if (HasSwitch(L"--kbd-relay"))
 	{
 		strategy = KbdBridge::Strategy::Relay;
+		g_strategyForced = true;
 	}
 
 	KbdBridge::SetStrategy(strategy);
@@ -663,6 +713,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 					killer->Window();
 					killer->Show();
 					g_agentWindowCaptured = true;
+
+					// 广播窗口刚出来：按它属于哪款学生端决定用哪套破锁策略
+					SyncStrategyWithCapturedAgent();
 				}
 			}
 		}
@@ -683,23 +736,29 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 					lastProbe = 0;
 					hiddenTicks = 0;
 				}
-				else if (!killer->IsAgentWindowShowing())
-				{
-					// 学生端偶尔会把自己的窗口藏一下再显示（重画、切换全屏状态）。
-					// 只藏一两个采样周期就当成广播结束的话，会不停地
-					// 收起容器 -> 重新捕获，屏幕跟着闪。连续几次都不显示才算结束
-					if (++hiddenTicks >= 3)
-					{
-						killer->CloseAgentWindow();
-						g_agentWindowCaptured = false;
-						lastRefresh = 0;
-						lastProbe = 0;
-						hiddenTicks = 0;
-					}
-				}
 				else
 				{
-					hiddenTicks = 0;
+					// 广播窗口还在：重新按所属学生端同步策略（切换后内部会立即应用）
+					SyncStrategyWithCapturedAgent();
+
+					if (!killer->IsAgentWindowShowing())
+					{
+						// 学生端偶尔会把自己的窗口藏一下再显示（重画、切换全屏状态）。
+						// 只藏一两个采样周期就当成广播结束的话，会不停地
+						// 收起容器 -> 重新捕获，屏幕跟着闪。连续几次都不显示才算结束
+						if (++hiddenTicks >= 3)
+						{
+							killer->CloseAgentWindow();
+							g_agentWindowCaptured = false;
+							lastRefresh = 0;
+							lastProbe = 0;
+							hiddenTicks = 0;
+						}
+					}
+					else
+					{
+						hiddenTicks = 0;
+					}
 				}
 			}
 		}

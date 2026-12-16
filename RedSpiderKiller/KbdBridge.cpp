@@ -666,6 +666,16 @@ namespace
 		}
 	}
 
+	// 清掉上一轮中继留下的按键状态：未投的队列、被吞键的抬起配对、修饰键记账。
+	// 开关键盘桥和热切换策略时都要做，否则可能卡住 Shift/Ctrl，或者切完误吞抬起
+	void ResetRelayState()
+	{
+		ClearQueue();
+		ReleaseModifiers();
+		::ZeroMemory(g_swallowed, sizeof(g_swallowed));
+		g_caps = false;
+	}
+
 	void ApplyEnabled(bool enabled)
 	{
 		DebugLog("apply enabled=%d", enabled ? 1 : 0);
@@ -673,6 +683,9 @@ namespace
 		if (enabled)
 		{
 			g_enabled = true;
+
+			// 每次应用（包括策略热切换）都从干净状态开始
+			ResetRelayState();
 
 			// 极域：先把驱动那层的锁解掉，再装钩子。
 			// 这两件事互不依赖：驱动打不开（没装极域 / 没管理员）时，
@@ -699,9 +712,7 @@ namespace
 			}
 
 			// 队列里还没投出去的键丢掉，再把按着的修饰键松开
-			ClearQueue();
-			ReleaseModifiers();
-			g_caps = false;
+			ResetRelayState();
 		}
 	}
 

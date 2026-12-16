@@ -671,6 +671,60 @@ HWND Killer::GetPrimaryAgentWindow() const
 	return nullptr;
 }
 
+std::wstring Killer::GetPrimaryAgentName() const
+{
+	for (auto window : m_agentWindows)
+	{
+		if (!::IsWindow(window))
+		{
+			continue;
+		}
+
+		DWORD processId = 0;
+		::GetWindowThreadProcessId(window, &processId);
+		if (processId == 0)
+		{
+			continue;
+		}
+
+		auto imagePath = GetProcessImagePath(processId);
+		if (imagePath.empty())
+		{
+			continue;
+		}
+
+		// 先按进程名认产品，跟安装在哪个目录无关
+		auto fileName = GetFileName(imagePath);
+		for (const auto& known : KNOWN_PROCESSES)
+		{
+			if (EqualsNoCase(fileName, known.fileName))
+			{
+				return known.agentName;
+			}
+		}
+
+		// 兜底：跟已记录的完整路径或安装目录对上（手动指定的非标准学生端也能认出来）
+		for (const auto& agent : m_agents)
+		{
+			if (EqualsNoCase(imagePath, agent.imagePath))
+			{
+				return agent.name;
+			}
+		}
+
+		auto directory = GetDirectory(imagePath);
+		for (const auto& agent : m_agents)
+		{
+			if (!agent.installDir.empty() && EqualsNoCase(directory, agent.installDir))
+			{
+				return agent.name;
+			}
+		}
+	}
+
+	return std::wstring();
+}
+
 bool Killer::HasAgentRecorded(const std::wstring& name) const
 {
 	for (const auto& agent : m_agents)

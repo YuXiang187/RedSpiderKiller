@@ -65,9 +65,12 @@ public:
 	// 已识别到的学生端名称，多个用「、」连接，未识别时为空
 	std::wstring GetAgentNames() const;
 
-	// 是否识别到某一款学生端（名字用 KNOWN_PROCESSES 里的显示名，比如 L"极域"）。
-	// 主程序用它决定键盘锁用哪套破法：极域锁在驱动里，红蜘蛛锁在用户态钩子里
+	// 是否识别到某一款学生端（名字用 KNOWN_PROCESSES 里的显示名，比如 L"极域"）
 	bool HasAgent(const std::wstring& name) const;
+
+	// 主广播窗口所属学生端的显示名，没有捕获到窗口或认不出来时为空。
+	// 主程序用它决定键盘锁用哪套破法：极域锁在驱动里，红蜘蛛锁在用户态钩子里
+	std::wstring GetPrimaryAgentName() const;
 
 	// 主广播窗口：已捕获的窗口里第一个还活着的，没捕获到时返回 nullptr。
 	// 「全屏/窗口化」按钮要先拿到它才能操作

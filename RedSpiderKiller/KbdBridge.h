@@ -54,7 +54,8 @@ namespace KbdBridge
 	bool IsEnabled();
 	void SetEnabled(bool enabled);
 
-	// 选择破锁策略。默认 Relay（红蜘蛛那套），主程序会按识别到的学生端自动切
+	// 选择破锁策略。默认 Relay（红蜘蛛那套），主程序会按当前捕获到的
+	// 全屏广播窗口所属学生端自动切换，命令行可以强制指定
 	void SetStrategy(Strategy strategy);
 	Strategy GetStrategy();
 
